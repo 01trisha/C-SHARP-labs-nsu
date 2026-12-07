@@ -10,7 +10,7 @@ public interface ITeacherRule
 }
 
 //правило 1: монетка 50/50
-public sealed class RandomRule(Random random) : ITeacherRule
+public sealed class RandomRule(IRandomSource random) : ITeacherRule
 {
     public bool ShouldAsk(IReadOnlyList<bool> yesterday) => random.Next(2) == 0;
 
@@ -41,7 +41,7 @@ public sealed class XorRule(Subject a, Subject b) : ITeacherRule
 public static class TeacherRuleFactory
 {
     //случайный тип правила, a и б любые, но разные
-    public static ITeacherRule CreateRandom(Random random)
+    public static ITeacherRule CreateRandom(IRandomSource random)
     {
         int kind = random.Next(3);
         var a = (Subject)random.Next(Subjects.Count);
@@ -57,6 +57,10 @@ public static class TeacherRuleFactory
         };
     }
 
-    public static ITeacherRule[] CreateForAllSubjects(Random random) =>
+    public static ITeacherRule[] CreateForAllSubjects(IRandomSource random) =>
         Subjects.All.Select(_ => CreateRandom(random)).ToArray();
+
+    //чтобы консольная лаба 1 работала как раньше с обычным Random
+    public static ITeacherRule[] CreateForAllSubjects(Random random) =>
+        CreateForAllSubjects(new SystemRandomSource(random));
 }

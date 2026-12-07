@@ -482,4 +482,4 @@ $RECYCLE.BIN/
 *.swp
 
 # Local lab notes, not committed
-docs/
+docs/*

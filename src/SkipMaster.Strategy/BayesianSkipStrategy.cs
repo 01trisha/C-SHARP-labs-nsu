@@ -129,6 +129,10 @@ public sealed class BayesianSkipStrategy : ISkipStrategy
                 asked += Hypotheses[h].Prior;
         }
 
+        //жива только монетка — значит 50%, формула после ~1000 дней теряет точность double
+        if (total == randomWeight)
+            return 0.5;
+
         return asked / total;
     }
 

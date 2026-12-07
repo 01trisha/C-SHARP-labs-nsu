@@ -1,7 +1,13 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/SkipMaster.ConditionalStrategy/SkipMaster.ConditionalStrategy.csproj" />
     <Project Path="src/SkipMaster.ConsoleApp/SkipMaster.ConsoleApp.csproj" />
     <Project Path="src/SkipMaster.Core/SkipMaster.Core.csproj" />
+    <Project Path="src/SkipMaster.HostApp/SkipMaster.HostApp.csproj" />
     <Project Path="src/SkipMaster.Strategy/SkipMaster.Strategy.csproj" />
+    <Project Path="src/SkipMaster.TestStrategy/SkipMaster.TestStrategy.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SkipMaster.Tests/SkipMaster.Tests.csproj" />
   </Folder>
 </Solution>

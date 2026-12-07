@@ -34,41 +34,21 @@ public sealed class SemesterSimulator
 
     public SemesterResult Run(ISkipStrategy strategy, Action<DayOutcome>? onDayCompleted = null)
     {
-        var history = new StudentHistory();
-        var yesterday = new bool[Subjects.Count]; //в первый день вчера никого не спрашивали
-        int pleasure = 0;
-        int skipped = 0;
-
-        for (int day = 1; day <= _days; day++)
+        //сам день считает SimulationSession, тут только крутим его _days раз
+        var session = new SimulationSession(_rules, strategy);
+        while (session.Day < _days && !session.Expelled)
         {
-            bool[] attend = strategy.DecideDay(day, history);
-            if (attend is null || attend.Length != Subjects.Count)
-                throw new InvalidOperationException($"Стратегия «{strategy.Name}» должна вернуть массив из {Subjects.Count} решений.");
-            //преподы решают спрашивать ли
-            var asked = new bool[Subjects.Count];
-            for (int i = 0; i < asked.Length; i++)
-                asked[i] = _rules[i].ShouldAsk(yesterday);
-            //проверка на вылет
-            for (int i = 0; i < asked.Length; i++)
-            {
-                if (attend[i] || !asked[i])
-                    continue;
-
-                //спросили на прогуле — вылет, всё сгорает
-                var subject = (Subject)i;
-                onDayCompleted?.Invoke(new DayOutcome(day, attend, asked, 0, subject));
-                return new SemesterResult(0, _days, day, skipped, true, day, subject);
-            }
-
-            history.Record(day, attend, asked);
-            int skippedToday = attend.Count(a => !a);
-            skipped += skippedToday;
-            pleasure += 1 + skippedToday; //пирожок + прогулы
-            yesterday = asked;
-
-            onDayCompleted?.Invoke(new DayOutcome(day, attend, asked, pleasure, null));
+            DayOutcome outcome = session.PlayDay();
+            onDayCompleted?.Invoke(outcome);
         }
 
-        return new SemesterResult(pleasure, _days, _days, skipped, false, null, null);
+        return new SemesterResult(
+            session.TotalPleasure,
+            _days,
+            session.Day,
+            session.SkippedClasses,
+            session.Expelled,
+            session.ExpelledOnDay,
+            session.ExpelledOn);
     }
 }
