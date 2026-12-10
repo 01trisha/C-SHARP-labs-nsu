@@ -19,8 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/SkipMaster.ConditionalStrategy/SkipMaster.ConditionalStrategy.csproj" />
-    <ProjectReference Include="..\..\src\SkipMaster.Core\SkipMaster.Core.csproj" />
+<ProjectReference Include="..\..\src\SkipMaster.Core\SkipMaster.Core.csproj" />
+    <ProjectReference Include="../../src/SkipMaster.Data/SkipMaster.Data.csproj" />
     <ProjectReference Include="..\..\src\SkipMaster.HostApp\SkipMaster.HostApp.csproj" />
     <ProjectReference Include="..\..\src\SkipMaster.Strategy\SkipMaster.Strategy.csproj" />
   </ItemGroup>

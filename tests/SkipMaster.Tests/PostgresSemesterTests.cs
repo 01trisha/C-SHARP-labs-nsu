@@ -1,5 +1,9 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SkipMaster.Core;
+using SkipMaster.Data;
+using SkipMaster.HostApp;
 using SkipMaster.HostApp.Services;
 using SkipMaster.Strategy;
 
@@ -9,10 +13,13 @@ public sealed class PostgresFactAttribute : FactAttribute
 {
     public const string ConnectionVariable = "SKIPMASTER_TEST_POSTGRES";
 
+    internal static string? ConnectionString =>
+        Environment.GetEnvironmentVariable(ConnectionVariable) ?? DotEnv.Read(ConnectionVariable);
+
     public PostgresFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionVariable)))
-            Skip = $"задайте {ConnectionVariable} для тестов с postgresql";
+        if (string.IsNullOrWhiteSpace(ConnectionString))
+            Skip = $"задайте {ConnectionVariable} в .env для тестов с postgresql";
     }
 }
 
@@ -20,24 +27,33 @@ public sealed class PostgresSemesterTests : IAsyncLifetime
 {
     private readonly string _schema = $"skipmaster_test_{Guid.NewGuid():N}";
     private NpgsqlDataSource _dataSource = null!;
-    private PostgresSemesterStore _store = null!;
+    private ServiceProvider? _services;
+    private IDbContextFactory<SemesterDbContext> _factory = null!;
+    private ISemesterStore _store = null!;
 
     public async Task InitializeAsync()
     {
-        var connectionString = new NpgsqlConnectionStringBuilder(
-            Environment.GetEnvironmentVariable(PostgresFactAttribute.ConnectionVariable))
+        var connectionString = new NpgsqlConnectionStringBuilder(PostgresFactAttribute.ConnectionString)
         {
             SearchPath = _schema
         };
         _dataSource = NpgsqlDataSource.Create(connectionString.ConnectionString);
         await using var command = _dataSource.CreateCommand($"create schema {_schema}");
         await command.ExecuteNonQueryAsync();
-        _store = new PostgresSemesterStore(_dataSource);
+        _services = new ServiceCollection()
+            .AddDbContextFactory<SemesterDbContext>(options => options.UseNpgsql(connectionString.ConnectionString))
+            .AddSingleton<ISemesterStore, PostgresSemesterStore>()
+            .BuildServiceProvider();
+        _factory = _services.GetRequiredService<IDbContextFactory<SemesterDbContext>>();
+        _store = _services.GetRequiredService<ISemesterStore>();
         await _store.InitializeAsync();
     }
 
     public async Task DisposeAsync()
     {
+        if (_services is not null)
+            await _services.DisposeAsync();
+
         if (_dataSource is null)
             return;
 
@@ -111,22 +127,41 @@ public sealed class PostgresSemesterTests : IAsyncLifetime
         while (!expelled.Expelled)
             await _store.SaveDayAsync(expelledId, expelled.PlayDay());
 
-        await using var command = _dataSource.CreateCommand("""
-            select day, total_pleasure, expelled_on from simulation_days
-            where semester_id = $1 order by day desc limit 1
-            """);
-        command.Parameters.Add(new() { Value = expelledId });
-        await using (var reader = await command.ExecuteReaderAsync())
-        {
-            Assert.True(await reader.ReadAsync());
-            Assert.Equal(expelled.Day, reader.GetInt32(0));
-            Assert.Equal(0, reader.GetInt32(1));
-            Assert.Equal(expelled.ExpelledOn, (Subject)reader.GetInt32(2));
-        }
+        await using var db = await _factory.CreateDbContextAsync();
+        var lastDay = await db.Days.AsNoTracking().Where(d => d.SemesterId == expelledId)
+            .OrderByDescending(d => d.Day).FirstAsync();
+        Assert.Equal(expelled.Day, lastDay.Day);
+        Assert.Equal(0, lastDay.TotalPleasure);
+        Assert.Equal(expelled.ExpelledOn, lastDay.ExpelledOn);
 
         var saved = Assert.IsType<SavedSemester>(await _store.LoadUnfinishedAsync());
         Assert.Equal(unfinishedId, saved.Id);
         Assert.Empty(saved.Days);
+    }
+
+    [PostgresFact]
+    public async Task InitialMigrationKeepsExistingSemester()
+    {
+        const int seed = 42;
+        var rules = RulesFor(seed);
+        long id = await _store.CreateAsync(seed, rules);
+        var day = new SimulationSession(rules, new BayesianSkipStrategy()).PlayDay();
+        await _store.SaveDayAsync(id, day);
+
+        //в прежней версии таблицы уже были, а журнала миграций не было
+        await using (var db = await _factory.CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("""drop table "__EFMigrationsHistory" """);
+
+        await _store.InitializeAsync();
+
+        var saved = Assert.IsType<SavedSemester>(await _store.LoadUnfinishedAsync());
+        Assert.Equal(id, saved.Id);
+        Assert.Equal(rules.Select(SavedRule.From), saved.Rules);
+        AssertSameDay(day, Assert.Single(saved.Days));
+        Assert.True(await _store.CreateAsync(seed, rules) > id);
+
+        await using var check = await _factory.CreateDbContextAsync();
+        Assert.Single(await check.Database.GetAppliedMigrationsAsync());
     }
 
     private static IReadOnlyList<ITeacherRule> RulesFor(int seed) =>

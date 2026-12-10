@@ -1,8 +1,6 @@
-using SkipMaster.Core;
+namespace SkipMaster.Core;
 
-namespace SkipMaster.HostApp.Services;
-
-internal sealed record SavedSemester(
+public sealed record SavedSemester(
     long Id, int Seed, IReadOnlyList<SavedRule> Rules, IReadOnlyList<DayOutcome> Days)
 {
     public ITeacherRule[] RestoreRules()
@@ -20,7 +18,7 @@ internal sealed record SavedSemester(
     }
 }
 
-internal sealed record SavedRule(string Kind, Subject? A = null, Subject? B = null)
+public sealed record SavedRule(string Kind, Subject? A = null, Subject? B = null)
 {
     public static SavedRule From(ITeacherRule rule) => rule switch
     {

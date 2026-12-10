@@ -2,8 +2,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
-using Npgsql;
+using Microsoft.EntityFrameworkCore;
 using SkipMaster.Core;
+using SkipMaster.Data;
 using SkipMaster.HostApp;
 using SkipMaster.HostApp.Services;
 using SkipMaster.Strategy;
@@ -30,15 +31,16 @@ if (mode is not (null or "new" or "resume"))
 
 if (mode is not null)
 {
-    string? connectionString = builder.Configuration.GetConnectionString("SkipMaster");
+    string? connectionString = builder.Configuration.GetConnectionString("SkipMaster")
+        ?? DotEnv.Read("ConnectionStrings__SkipMaster");
     if (string.IsNullOrWhiteSpace(connectionString))
     {
-        Console.Error.WriteLine("задайте строку подключения в ConnectionStrings__SkipMaster");
+        Console.Error.WriteLine("задайте ConnectionStrings__SkipMaster в .env по примеру .env.example");
         return 1;
     }
 
-    builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-    builder.Services.AddSingleton<PostgresSemesterStore>();
+    builder.Services.AddDbContextFactory<SemesterDbContext>(options => options.UseNpgsql(connectionString));
+    builder.Services.AddSingleton<ISemesterStore, PostgresSemesterStore>();
 }
 
 builder.Services.Configure<SimulationOptions>(builder.Configuration.GetSection(SimulationOptions.Section));

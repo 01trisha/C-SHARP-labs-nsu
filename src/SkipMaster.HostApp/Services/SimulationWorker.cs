@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using SkipMaster.Core;
 
@@ -12,7 +13,7 @@ internal sealed class SimulationWorker(
     IProgressReporter reporter,
     IOptions<SimulationOptions> options,
     IHostApplicationLifetime lifetime,
-    PostgresSemesterStore? store = null) : BackgroundService
+    ISemesterStore? store = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -82,7 +83,7 @@ internal sealed class SimulationWorker(
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
-        catch (NpgsqlException exception)
+        catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
         {
             Console.Error.WriteLine($"ошибка postgresql — {exception.Message}");
             Environment.ExitCode = 1;
