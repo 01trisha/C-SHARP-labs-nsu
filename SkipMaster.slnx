@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SkipMaster.ContestRunner/SkipMaster.ContestRunner.csproj" />
+    <Project Path="src/SkipMaster.Strategy/SkipMaster.Strategy.csproj" />
+  </Folder>
+</Solution>
