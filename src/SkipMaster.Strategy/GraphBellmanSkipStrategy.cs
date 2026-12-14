@@ -2,17 +2,20 @@ namespace SkipMaster.Strategy;
 
 public sealed class GraphBellmanSkipStrategy : ISkipStrategy
 {
+    private const double RiskTolerance = 500.0;
+    private const double MaxPenalty = 0.22;
     private const int SubjectCount = 6;
     private const int SemesterDays = 100;
     private const double RandomRulePrior = 1.0 / 3.0;
 
-    //b < 0 означает follow, иначе xor
+    //b < 0 для повтора, иначе xor
     private readonly record struct Hypothesis(int A, int B, double Prior)
     {
         public bool Predict(bool[] yesterday) => B < 0 ? yesterday[A] : yesterday[A] != yesterday[B];
     }
 
     private static readonly Hypothesis[] Hypotheses = BuildHypotheses();
+    private static readonly double UnitGain = Math.Exp(1.0 / RiskTolerance) - 1.0;
 
     private readonly bool[][] _alive = new bool[SubjectCount][];
     private bool[] _yesterday = new bool[SubjectCount];
@@ -64,7 +67,7 @@ public sealed class GraphBellmanSkipStrategy : ISkipStrategy
             }
             else
             {
-                //раз дошли до следующего дня, на прогуле не спросили
+                //раз не вылетел, значит не спросили
                 asked[i] = false;
                 skipped++;
             }
@@ -90,141 +93,114 @@ public sealed class GraphBellmanSkipStrategy : ISkipStrategy
 
     private bool[] ChooseAttendance()
     {
-        int daysLeftAfterToday = Math.Max(0, SemesterDays - _daysObserved - 1);
+        int daysLeft = SemesterDays - _daysObserved - 1;
         double randomWeight = RandomRulePrior * Math.Pow(0.5, _daysObserved);
-
-        var askProbToday = new double[SubjectCount];
-        var randPosterior = new double[SubjectCount];
-        var detTodayZeroWeight = new double[SubjectCount];
-        var detTotalWeight = new double[SubjectCount];
+        Span<double> risk = stackalloc double[SubjectCount];
+        Span<double> coin = stackalloc double[SubjectCount];
+        Span<double> detWeight = stackalloc double[SubjectCount];
+        Span<int> order = stackalloc int[SubjectCount];
+        var attend = new bool[SubjectCount];
+        int candidates = 0;
+        int skips = 0;
 
         for (int i = 0; i < SubjectCount; i++)
         {
-            double detTotal = 0.0;
-            double detAsked = 0.0;
-            bool[] alive = _alive[i];
-
+            double total = 0.0;
+            double asked = 0.0;
             for (int h = 0; h < Hypotheses.Length; h++)
             {
-                if (!alive[h]) continue;
-                double prior = Hypotheses[h].Prior;
-                detTotal += prior;
-                if (Hypotheses[h].Predict(_yesterday))
-                    detAsked += prior;
+                if (!_alive[i][h]) continue;
+                ref readonly Hypothesis hyp = ref Hypotheses[h];
+                total += hyp.Prior;
+                if (hyp.Predict(_yesterday))
+                    asked += hyp.Prior;
             }
 
-            detTotalWeight[i] = detTotal;
-            detTodayZeroWeight[i] = detTotal - detAsked;
+            detWeight[i] = total;
+            coin[i] = randomWeight / (total + randomWeight);
+            risk[i] = (asked + 0.5 * randomWeight) / (total + randomWeight);
 
-            double totalWeight = randomWeight + detTotal;
-            if (detTotal == 0.0)
-            {
-                askProbToday[i] = 0.5;
-                randPosterior[i] = 1.0;
-            }
+            if (risk[i] < 1.0 / (SemesterDays * (SubjectCount + 1) * (1 + MaxPenalty)))
+                skips++;
+            else if (risk[i] >= 1.0 / SemesterDays)
+                attend[i] = true;
             else
-            {
-                askProbToday[i] = (randomWeight * 0.5 + detAsked) / totalWeight;
-                randPosterior[i] = randomWeight / totalWeight;
-            }
+                order[candidates++] = i;
         }
 
-        //примерно считаем, до каких предметов может дойти вопрос
-        var eventuallyActiveProb = new double[SubjectCount];
+        if (candidates == 0)
+            return attend;
+
+        double stake = _pleasure + 1 + daysLeft * DailyPleasure(coin, detWeight);
+        double penalty = 1.0 + Math.Min(MaxPenalty, daysLeft / (stake + 1));
+        Span<double> adjusted = stackalloc double[SubjectCount];
+        for (int k = 0; k < candidates; k++)
+        {
+            int i = order[k];
+            adjusted[k] = _everAsked[i] ? risk[i] : risk[i] * penalty;
+        }
+
+        //начинаю с самых безопасных пар
+        adjusted[..candidates].Sort(order[..candidates]);
+        int first = 0;
+        while (first < candidates && adjusted[first] * (stake + skips + 1) < 1.0)
+        {
+            first++;
+            skips++;
+        }
+
+        //проверяю, стоит ли прогулять ещё
+        for (int k = first; k < candidates; k++)
+        {
+            int i = order[k];
+            //если тут спросят, это монетка
+            double loss = _pleasure + 1 + skips + daysLeft * DailyPleasure(coin, detWeight, i);
+            double cost = Math.Exp((loss + 1) / RiskTolerance) - 1.0;
+            attend[i] = risk[i] * cost >= UnitGain;
+            if (!attend[i])
+                skips++;
+        }
+        return attend;
+    }
+
+    private double DailyPleasure(ReadOnlySpan<double> coin, ReadOnlySpan<double> detWeight, int source = -1)
+    {
+        Span<double> active = stackalloc double[SubjectCount];
         for (int i = 0; i < SubjectCount; i++)
-        {
-            eventuallyActiveProb[i] = _everAsked[i] ? 1.0 : randPosterior[i];
-        }
+            active[i] = i == source || _everAsked[i] ? 1.0 : coin[i];
 
-        for (int iter = 0; iter < SubjectCount - 1; iter++)
+        //за шаг прохожу одну связь
+        Span<double> snapshot = stackalloc double[SubjectCount];
+        for (int step = 0; step < SubjectCount - 1; step++)
         {
+            if (source >= 0)
+                active.CopyTo(snapshot);
+            ReadOnlySpan<double> inputs = source >= 0 ? snapshot : active;
+
             for (int i = 0; i < SubjectCount; i++)
             {
-                if (_everAsked[i] || detTotalWeight[i] == 0.0)
+                if (i == source || _everAsked[i] || detWeight[i] == 0.0)
                     continue;
 
-                double activeDetWeight = 0.0;
-                bool[] alive = _alive[i];
-
+                double weight = 0.0;
                 for (int h = 0; h < Hypotheses.Length; h++)
                 {
-                    if (!alive[h]) continue;
+                    if (!_alive[i][h]) continue;
                     ref readonly Hypothesis hyp = ref Hypotheses[h];
-
-                    double inputActiveProb = hyp.B < 0
-                        ? eventuallyActiveProb[hyp.A]
-                        : 1.0 - (1.0 - eventuallyActiveProb[hyp.A]) * (1.0 - eventuallyActiveProb[hyp.B]);
-
-                    activeDetWeight += hyp.Prior * inputActiveProb;
+                    //повтор себя не даст первый вопрос
+                    double a = source >= 0 && hyp.A == i ? 0.0 : inputs[hyp.A];
+                    double b = hyp.B < 0 || (source >= 0 && hyp.B == i) ? 0.0 : inputs[hyp.B];
+                    weight += hyp.Prior * (a + b - a * b);
                 }
-
-                double detCondActiveProb = activeDetWeight / detTotalWeight[i];
-                eventuallyActiveProb[i] = randPosterior[i] + (1.0 - randPosterior[i]) * detCondActiveProb;
+                active[i] = coin[i] + (1.0 - coin[i]) * weight / detWeight[i];
             }
         }
 
-        //оцениваем, сколько прогулов смогут дать остальные дни
-        double expectedFutureSkips = 0.0;
+        double daily = 1.0;
         for (int i = 0; i < SubjectCount; i++)
-        {
-            double detProb = 1.0 - randPosterior[i];
-            if (detProb <= 0.0)
-                continue;
-
-            double probZeroForeverGivenDet = _everAsked[i]
-                ? 0.0
-                : Math.Clamp((1.0 - eventuallyActiveProb[i]) / detProb, 0.0, 1.0);
-
-            double dailyRateGivenDet = probZeroForeverGivenDet * 1.0 + (1.0 - probZeroForeverGivenDet) * 0.5;
-            expectedFutureSkips += detProb * dailyRateGivenDet * daysLeftAfterToday;
-        }
-
-        double totalFutureStake = _pleasure + 1.0 + daysLeftAfterToday * 1.0 + expectedFutureSkips;
-
-        var effectiveRisk = new double[SubjectCount];
-        for (int i = 0; i < SubjectCount; i++)
-        {
-            double p = askProbToday[i];
-
-            bool isSilentCandidate = !_everAsked[i] && detTodayZeroWeight[i] == detTotalWeight[i] && daysLeftAfterToday > 0;
-
-            if (isSilentCandidate)
-            {
-                //пока препод молчит, немного повышаем риск прогула
-                double lookaheadPenalty = 1.0 + Math.Min(0.22, daysLeftAfterToday / (totalFutureStake + 1.0));
-                effectiveRisk[i] = Math.Min(1.0, p * lookaheadPenalty);
-            }
-            else
-            {
-                effectiveRisk[i] = p;
-            }
-        }
-
-        int[] order = Enumerable.Range(0, SubjectCount).OrderBy(i => effectiveRisk[i]).ToArray();
-
-        int bestSkips = 0;
-        double bestExpectedValue = totalFutureStake;
-        double survivalProb = 1.0;
-
-        for (int k = 1; k <= SubjectCount; k++)
-        {
-            int subjectIndex = order[k - 1];
-            survivalProb *= (1.0 - effectiveRisk[subjectIndex]);
-
-            double candidateValue = survivalProb * (totalFutureStake + k);
-            if (candidateValue > bestExpectedValue)
-            {
-                bestExpectedValue = candidateValue;
-                bestSkips = k;
-            }
-        }
-
-        var attend = new bool[SubjectCount];
-        Array.Fill(attend, true);
-        for (int k = 0; k < bestSkips; k++)
-            attend[order[k]] = false;
-
-        return attend;
+            if (i != source)
+                daily += 1.0 - 0.5 * (active[i] + coin[i]);
+        return daily;
     }
 
     private static Hypothesis[] BuildHypotheses()
